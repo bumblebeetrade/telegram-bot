@@ -260,3 +260,13 @@ def trade_changed(old: str, new: str) -> bool:
     def sig(t):
         return coins(t), classify(t), frozenset(n.replace(",", ".").lstrip("0") for n in _NUM.findall(_clean(t)))
     return sig(old or "") != sig(new or "")
+
+
+def edit_is_event(old: str, new: str) -> bool:
+    """Правка — новое событие для тега: сделка изменилась (trade_changed), но не поправка итога. «Closed
+    pumpfun short / Gained 67» → «65» через 20 мин (24.11) — тот же итог, повторный тег не нужен; а
+    «Stops .159» → «.153», сдвинутые входы HAEDAL, «Lev 6x» → «5», дописанный к карточке сигнал — событие."""
+    if not trade_changed(old, new):
+        return False
+    ko, kn = classify(old or ""), classify(new or "")
+    return not (ko == kn and kn in (None, "закрытие", "убыток", "стоп сработал"))

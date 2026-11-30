@@ -2249,6 +2249,8 @@ async def _handle_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         head = cut_ad_tail(raw)
         if not head:
             log(f"🚫 Правка не применена: {reason}")
+            if rec.get("blocked") or "items" in rec and not rec["items"] and rec.get("held") is None:
+                return                  # пост и так никуда не уходил (реклама) — поправил рекламу: молчим
             await _deliver_report(context.bot,
                                   f"⚠️ <b>Трейдер изменил пост — в новой версии {html.escape(reason)}</b>"
                                   f"{html.escape(tag)} · {_hm()}\nПравку никуда не применяю — в таргетах остаётся "
@@ -2292,7 +2294,7 @@ async def _handle_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     new_ping = None
     if pings.CONFIG:
         try:
-            if pings.trade_changed(old_dc, dc):
+            if pings.edit_is_event(old_dc, dc):
                 new_ping = src["pinger"].decide(dc)
             else:
                 src["pinger"].learn(dc)
