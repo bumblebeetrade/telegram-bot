@@ -18,6 +18,11 @@
 слева — название канала (как в DISCORD_CHANNELS) или id канала Discord, справа — id роли.
 Пусто — тегов нет нигде, всё работает как раньше.
 
+Правка поста трейдером (30.11.2026): копии правятся везде. Если правка меняет сделку (trade_changed:
+монета, действие, числа — «Stops .159» → «.153», к карточке дописал «Long FHE / Stops 0.153») — это
+новое событие: тег по тем же правилам, отдельным ответом на наш пост (тег, дописанный правкой, Discord
+не присылает). Опечатка и оформление — без тега, но появившийся стоп запоминается (learn).
+
 Тег — последней строкой сообщения (<@&id роли>). После тега 2 минуты следующие сообщения идут
 без тега: трейдер часто пишет одну сделку двумя сообщениями подряд («Icnt long», через минуту
 «Stops 0.311») — один тег на одно событие. Проверено прогоном постов обоих каналов Arki и его
@@ -232,3 +237,26 @@ class Pinger:
             return None
         self.last = now
         return kind
+
+    def learn(self, text: str, now: float | None = None):
+        """Трейдер поправил уже разосланный пост, сделка не изменилась (опечатка, оформление): тег не
+        ставим, но стоп, если он появился («Marscoin long» → «… Stops 0.02978»), запоминаем — для «Lost»."""
+        now = time.time() if now is None else now
+        if not _HAS_STOP.search(_clean(text)):
+            return
+        cs = coins(text)
+        key = next((c for c in sorted(cs) if c in self.trades), None) or (sorted(cs)[0] if cs else None) or self.current
+        if key is not None:
+            trade = self.trades.setdefault(key, {"stop": False, "at": now})
+            trade["stop"], trade["at"] = True, now
+
+
+_NUM = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def trade_changed(old: str, new: str) -> bool:
+    """Правка меняет сделку — монету, действие или числа (стоп .159 → .153, «Lev 6x» → «5»), а не
+    опечатку, оформление или приписку без чисел. Тогда правка — событие: тег можно поставить снова."""
+    def sig(t):
+        return coins(t), classify(t), frozenset(n.replace(",", ".").lstrip("0") for n in _NUM.findall(_clean(t)))
+    return sig(old or "") != sig(new or "")

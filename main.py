@@ -44,11 +44,11 @@ import threading
 import time
 import requests
 import aiohttp
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -240,23 +240,72 @@ sent_posts: deque = deque(maxlen=POSTS_KEEP)
 _post_seq: int = 0
 
 
-def new_bundle(preview: str) -> dict:
+def new_bundle(preview: str, tg: str = "", dc: str = "", raw: str = "", src: Optional[dict] = None) -> dict:
     global _post_seq
     _post_seq += 1
     b = {
         "uid": _post_seq,
         "time": _now().strftime("%d.%m %H:%M"),
         "preview": (preview or "фото")[:60],
-        "items": [],        # [{"kind","label","refs"}]
+        "items": [],        # [{"kind","label","refs", "lang","media","pm","role","part","parts"}]
         "deleted": False,   # True — пост удалён (и отменяет отложенные отправки)
+        # текущая версия поста: трейдер мог его поправить — отправки берут текст отсюда в момент отправки,
+        # уже отправленное правится (_apply_edit); ver растёт с каждой правкой
+        "tg": tg or "", "dc": dc or "", "raw": raw or "", "ver": 0, "src": src, "ping": None, "held": None,
     }
     sent_posts.append(b)
     return b
 
 
-def bundle_add(bundle: Optional[dict], kind: str, label: str, *refs):
-    if bundle is not None:
-        bundle["items"].append({"kind": kind, "label": label, "refs": refs})
+def bundle_add(bundle: Optional[dict], kind: str, label: str, *refs, **meta) -> Optional[dict]:
+    """Запомнить отправленное (для /posts и правок). meta: lang (ru/en — какой текст), media (подпись,
+    а не текст), pm (parse_mode отправки), role (тег роли в конце), part/parts (кусок длинного текста)."""
+    if bundle is None:
+        return None
+    item = {"kind": kind, "label": label, "refs": refs, "lang": "en", "media": False, "pm": None,
+            "role": None, "part": 0, "parts": 1, **meta}
+    bundle["items"].append(item)
+    return item
+
+
+def _text(bundle: Optional[dict], lang: str, fallback: str = "") -> tuple:
+    """(текст, версия) — актуальная версия поста на момент отправки."""
+    if bundle is None:
+        return fallback, 0
+    return (bundle["tg"] if lang == "ru" else bundle["dc"]), bundle["ver"]
+
+
+# Ответ трейдера на свой пост («One entry with 90$ here…» → на «Marscoin long…»): наши копии — тоже
+# ответом на нашу копию того поста в каждом таргете, чтобы было видно, к какой сделке это относится.
+def _reply_item(bundle: Optional[dict], kind: str, match) -> Optional[dict]:
+    rb = (bundle or {}).get("reply")
+    if not rb or rb.get("deleted"):
+        return None
+    return next((it for it in rb["items"] if it["kind"] == kind and not it.get("reply") and match(it)), None)
+
+
+def _tg_reply(bundle: Optional[dict], kind: str, chat_id) -> dict:
+    """kwargs для бота: ответом на нашу копию того поста в этом чате (если она есть)."""
+    it = _reply_item(bundle, kind, lambda it: it["refs"][0] == chat_id)
+    return ({"reply_parameters": ReplyParameters(message_id=it["refs"][1], allow_sending_without_reply=True)}
+            if it else {})
+
+
+def _quote(bundle: Optional[dict]) -> str:
+    """Вебхук Discord отвечать не умеет — первой строкой цитата поста, на который ответил трейдер."""
+    rb = (bundle or {}).get("reply")
+    if not rb or not rb["items"] or rb.get("deleted"):
+        return ""
+    q = " / ".join(l.strip() for l in (rb["dc"] or "").splitlines() if l.strip())
+    q = (q[:90] + "…") if len(q) > 90 else (q or "🖼")
+    return f"> ↪ {q}\n"
+
+
+def _sent(bundle: Optional[dict], item: Optional[dict], ver: int):
+    """Отправлено текстом версии ver; если трейдер успел поправить пост, пока шла отправка, —
+    сразу правим и это сообщение (иначе оно осталось бы со старым текстом)."""
+    if bundle is not None and item is not None and bundle["ver"] != ver and not bundle["deleted"]:
+        asyncio.create_task(_edit_item(bundle, item))
 
 
 def validate_env():
@@ -455,19 +504,25 @@ async def _discord_send(build_request, channel_id: str, kind: str) -> bool:
         return False
 
 
-async def discord_send_text(text: str, channel_id: str) -> bool:
+def _dc_ref(reply_to) -> dict:
+    """Ответом на наше сообщение в этом канале (как трейдер ответил на свой пост)."""
+    return {"message_reference": {"message_id": reply_to, "fail_if_not_exists": False}} if reply_to else {}
+
+
+async def discord_send_text(text: str, channel_id: str, reply_to=None) -> bool:
     def build():
-        return dict(json={"content": text}, headers=discord_headers())
+        return dict(json={"content": text, **_dc_ref(reply_to)}, headers=discord_headers())
     return await _discord_send(build, channel_id, "текст")
 
 
-async def discord_send_photo(file_bytes: bytes, filename: str, caption: str, channel_id: str) -> bool:
+async def discord_send_photo(file_bytes: bytes, filename: str, caption: str, channel_id: str, reply_to=None) -> bool:
     headers = {k: v for k, v in discord_headers().items() if k != "Content-Type"}
 
     def build():
         form = aiohttp.FormData()
-        if caption:
-            form.add_field("payload_json", json.dumps({"content": caption}), content_type="application/json")
+        if caption or reply_to:
+            form.add_field("payload_json", json.dumps({"content": caption or "", **_dc_ref(reply_to)}),
+                           content_type="application/json")
         form.add_field("files[0]", file_bytes, filename=filename)
         return dict(data=form, headers=headers)
 
@@ -601,28 +656,45 @@ _held_seq: int = 0
 _held_done: dict = {}         # uid → что с ним сделали (кнопку могли нажать несколько админов)
 
 
-async def _report_held(bot: Bot, status: str, why: str, post: dict):
-    """Пост с картинкой не ушёл: админу — картинка, причина и кнопки."""
+async def _report_held(bot: Bot, status: str, why: str, post: dict, head: str = "") -> dict:
+    """Пост не ушёл: админу — картинка (если есть), причина и кнопки «Всё равно переслать» / «Убрать».
+    Возвращает запись задержанного поста (правки трейдера обновляют в ней текст)."""
     global _held_seq
     _held_seq += 1
     post = dict(post, uid=_held_seq, why=why)
     held_posts.append(post)
-    head = ("⛔ <b>Не переслано — картинка</b>" if status == "block" else
-            "✋ <b>Нужна ваша проверка — картинка</b>")
+    head = head or ("⛔ <b>Не переслано — картинка</b>" if status == "block" else
+                    "✋ <b>Нужна ваша проверка — картинка</b>")
     tag = html.escape(_src_tag(SOURCES.get(post.get("src"))))
     caption = (f"{head}{tag} · {_hm()}\n{html.escape(why)}\n\n"
                f"<i>{html.escape((post['dc_text'] or post['tg_text'] or '(без текста)')[:600])}</i>")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Всё равно переслать", callback_data=f"hforce:{_held_seq}"),
                                 InlineKeyboardButton("🗑 Убрать", callback_data=f"hdrop:{_held_seq}")]])
-    log(f"{'⛔' if status == 'block' else '✋'} пост с картинкой не переслан: {why}")
+    log(f"{'⛔' if status == 'block' else '✋'} пост не переслан: {why}")
     if status == "block" and not (REPORT_ENABLED and REPORT_BLOCKED):
-        return
+        return post
     for chat_id in _report_targets():
         try:
-            await bot.send_photo(chat_id=chat_id, photo=post["file_id"], caption=caption[:1024],
-                                 parse_mode=ParseMode.HTML, reply_markup=kb)
+            if post.get("file_id"):
+                await bot.send_photo(chat_id=chat_id, photo=post["file_id"], caption=caption[:1024],
+                                     parse_mode=ParseMode.HTML, reply_markup=kb)
+            else:
+                await bot.send_message(chat_id=chat_id, text=caption[:4000], parse_mode=ParseMode.HTML,
+                                       reply_markup=kb, disable_web_page_preview=True)
         except Exception as e:
             log(f"❌ Отсеянный пост → {chat_id}: {repr(e)}")
+    return post
+
+
+async def _edit_admin_msg(query, text: str):
+    """Подпись под картинкой или текст сообщения админу — что из них есть."""
+    try:
+        if query.message and query.message.photo:
+            await query.edit_message_caption(caption=text, parse_mode=ParseMode.HTML)
+        else:
+            await query.edit_message_text(text=text, parse_mode=ParseMode.HTML)
+    except Exception:
+        pass
 
 
 async def cb_held_force(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -641,12 +713,9 @@ async def cb_held_force(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await query.answer("Пересылаю во все таргеты…")
     log(f"✅ Админ разрешил пост с картинкой ({post['why']}) — пересылаю")
     await _dispatch(ctx, post["tg_text"], post["dc_text"], post["file_id"], force=True,
-                    src=SOURCES.get(post.get("src")))
-    try:
-        await query.edit_message_caption(caption=f"✅ Переслано вручную · {_hm()}\n{html.escape(post['why'])}",
-                                         parse_mode=ParseMode.HTML)
-    except Exception:
-        pass
+                    src=SOURCES.get(post.get("src")), key=post.get("key"), raw=post.get("raw", ""),
+                    reply=post.get("reply"))
+    await _edit_admin_msg(query, f"✅ Переслано вручную · {_hm()}\n{html.escape(post['why'])}")
 
 
 async def cb_held_drop(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -662,10 +731,7 @@ async def cb_held_drop(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     held_posts.remove(post)
     _held_done[uid] = "убрано"
     await query.answer("Убрано")
-    try:
-        await query.edit_message_caption(caption=f"🗑 Не пересылаем · {_hm()}", parse_mode=ParseMode.HTML)
-    except Exception:
-        pass
+    await _edit_admin_msg(query, f"🗑 Не пересылаем · {_hm()}")
 
 
 # ── Конвейер поста ────────────────────────────────────────────────────────────
@@ -760,20 +826,25 @@ async def _selfbot_at(at: float, name: str, channel_id: str, text: str, img_byte
     if bundle and bundle["deleted"]:
         log(f"🛑 Пост удалён через /posts — {name} пропущен")
         return
+    text, ver = _text(bundle, "en", text)               # трейдер мог уже поправить пост
+    ping = (bundle or {}).get("ping") or ping           # правка могла сделать пост сделкой (тег)
     role = pings.role_for(name, channel_id) if ping else None
+    body = pings.with_tag(text, role) if role else text
     if role:
-        text = pings.with_tag(text, role)
         log(f"🔔 {name}: тег роли ({ping})")
+    rit = _reply_item(bundle, "selfbot", lambda it: it["refs"][0] == channel_id)
+    rid = rit["refs"][1] if rit and isinstance(rit["refs"][1], str) else None
     try:
         if img_bytes:
-            ok = await discord_send_photo(img_bytes, "photo.jpg", text, channel_id)
+            ok = await discord_send_photo(img_bytes, "photo.jpg", body, channel_id, reply_to=rid)
         else:
-            ok = await discord_send_text(text, channel_id)
+            ok = await discord_send_text(body, channel_id, reply_to=rid)
     except Exception as e:
         log(f"❌ Selfbot {name} error: {repr(e)}")
         ok = False
     if isinstance(ok, str):
-        bundle_add(bundle, "selfbot", f"Selfbot {name}", channel_id, ok)
+        _sent(bundle, bundle_add(bundle, "selfbot", f"Selfbot {name}", channel_id, ok, media=bool(img_bytes),
+                                 role=role, name=name), ver)
     report.add("🤖 Selfbot", f"{name} 🔔" if role else name, bool(ok))
 
 
@@ -782,6 +853,9 @@ async def _rebel_at(at: float, text: str, img_bytes: Optional[bytes], report: Re
         await asyncio.sleep(at - time.time())
     if bundle and bundle["deleted"]:
         return
+    text, ver = _text(bundle, "en", text)
+    quote = _quote(bundle)
+    text = quote + text if (text or quote) else text
     try:
         ids = []
         if img_bytes:
@@ -790,8 +864,9 @@ async def _rebel_at(at: float, text: str, img_bytes: Optional[bytes], report: Re
         elif text:
             ids = await asyncio.to_thread(_send_webhook_text, DISCORD_WEBHOOK_URL_2, text)
             log("✅ Webhook Rebel Angels текст")
-        for mid in ids:
-            bundle_add(bundle, "webhook", "Webhook Rebel Angels", DISCORD_WEBHOOK_URL_2, mid)
+        for n, mid in enumerate(ids):
+            _sent(bundle, bundle_add(bundle, "webhook", "Webhook Rebel Angels", DISCORD_WEBHOOK_URL_2, mid,
+                                     media=bool(img_bytes), part=n, parts=len(ids), quote=quote), ver)
         report.add("🌐 Discord webhook", "Rebel Angels", True)
     except Exception as e:
         log(f"❌ Webhook Rebel Angels error: {repr(e)}")
@@ -807,7 +882,9 @@ async def _report_when_done(bot: Bot, report: Report, bundle: Optional[dict], ta
         if status != "pass":
             if bundle in sent_posts:
                 sent_posts.remove(bundle)              # ничего не отправлено — в /posts ему не место
-            await _report_held(bot, status, why, post)
+            # трейдер мог уже поправить подпись — админу и в «Всё равно переслать» идёт последняя версия
+            post.update(tg_text=bundle["tg"], dc_text=bundle["dc"], raw=bundle["raw"])
+            bundle["held"] = await _report_held(bot, status, why, post)   # правки обновят задержанный пост
             return
     until = time.time() + REPORT_MAX_WAIT
     pending = [t for t in tasks if t is not None]
@@ -1461,12 +1538,16 @@ async def send_tg_text(context: ContextTypes.DEFAULT_TYPE, ru_text: str, en_text
                        report: Optional[Report] = None, bundle: Optional[dict] = None):
     # TG #1 (Crypto Phoenix) — ЕДИНСТВЕННЫЙ таргет на русском
     if TARGET_CHAT_ID and ru_text:
+        ru_text, ver = _text(bundle, "ru", ru_text)      # трейдер мог уже поправить пост
+    if TARGET_CHAT_ID and ru_text:
         try:
-            kwargs = dict(chat_id=TARGET_CHAT_ID, text=ru_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+            kwargs = dict(chat_id=TARGET_CHAT_ID, text=ru_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                          **_tg_reply(bundle, "bot1", TARGET_CHAT_ID))
             if TARGET_MESSAGE_THREAD_ID:
                 kwargs["message_thread_id"] = TARGET_MESSAGE_THREAD_ID
             m = await context.bot.send_message(**kwargs)
-            bundle_add(bundle, "bot1", "TG #1", TARGET_CHAT_ID, m.message_id)
+            _sent(bundle, bundle_add(bundle, "bot1", "TG #1", TARGET_CHAT_ID, m.message_id, lang="ru",
+                                     pm=ParseMode.HTML), ver)
             log("✅ Sent text to TG #1 (RU)")
             if report: report.add("📱 Telegram", "TG #1", True)
         except Exception as e:
@@ -1475,13 +1556,16 @@ async def send_tg_text(context: ContextTypes.DEFAULT_TYPE, ru_text: str, en_text
 
     # TG #2 (Heaven) — английский оригинал
     if TARGET_CHAT_ID_2 and BOT_TOKEN_2 and en_text:
+        en_text, ver = _text(bundle, "en", en_text)
+    if TARGET_CHAT_ID_2 and BOT_TOKEN_2 and en_text:
         try:
             bot2 = Bot(token=BOT_TOKEN_2)
-            kwargs = dict(chat_id=TARGET_CHAT_ID_2, text=en_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+            kwargs = dict(chat_id=TARGET_CHAT_ID_2, text=en_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                          **_tg_reply(bundle, "bot2", TARGET_CHAT_ID_2))
             if TARGET_MESSAGE_THREAD_ID_2:
                 kwargs["message_thread_id"] = TARGET_MESSAGE_THREAD_ID_2
             m = await bot2.send_message(**kwargs)
-            bundle_add(bundle, "bot2", "Heaven", TARGET_CHAT_ID_2, m.message_id)
+            _sent(bundle, bundle_add(bundle, "bot2", "Heaven", TARGET_CHAT_ID_2, m.message_id, pm=ParseMode.HTML), ver)
             log("✅ Sent text to TG #2 (Heaven, EN)")
             if report: report.add("📱 Telegram", "Heaven", True)
         except Exception as e:
@@ -1497,14 +1581,15 @@ async def send_tg_photo_main(context: ContextTypes.DEFAULT_TYPE, file_id: str,
     # скачивание байтов не нужно: шлём сразу, не дожидаясь download_photo
     if not TARGET_CHAT_ID:
         return
+    ru_caption, ver = _text(bundle, "ru", ru_caption or "")
     try:
-        kwargs = dict(chat_id=TARGET_CHAT_ID, photo=file_id)
+        kwargs = dict(chat_id=TARGET_CHAT_ID, photo=file_id, **_tg_reply(bundle, "bot1", TARGET_CHAT_ID))
         if ru_caption:
             kwargs["caption"] = ru_caption
         if TARGET_MESSAGE_THREAD_ID:
             kwargs["message_thread_id"] = TARGET_MESSAGE_THREAD_ID
         m = await context.bot.send_photo(**kwargs)
-        bundle_add(bundle, "bot1", "TG #1", TARGET_CHAT_ID, m.message_id)
+        _sent(bundle, bundle_add(bundle, "bot1", "TG #1", TARGET_CHAT_ID, m.message_id, lang="ru", media=True), ver)
         log("✅ Sent photo to TG #1 (RU)")
         if report: report.add("📱 Telegram", "TG #1", True)
     except Exception as e:
@@ -1523,15 +1608,16 @@ async def send_tg_photo_heaven(en_caption: Optional[str], img_bytes: Optional[by
         log("❌ TG #2 (Heaven): нет байтов фото — пропуск (file_id чужого бота слать нельзя)")
         if report: report.add("📱 Telegram", "Heaven", False, "фото не скачалось")
         return
+    en_caption, ver = _text(bundle, "en", en_caption or "")
     try:
         bot2 = Bot(token=BOT_TOKEN_2)
-        kwargs = dict(chat_id=TARGET_CHAT_ID_2, photo=img_bytes)
+        kwargs = dict(chat_id=TARGET_CHAT_ID_2, photo=img_bytes, **_tg_reply(bundle, "bot2", TARGET_CHAT_ID_2))
         if en_caption:
             kwargs["caption"] = en_caption
         if TARGET_MESSAGE_THREAD_ID_2:
             kwargs["message_thread_id"] = TARGET_MESSAGE_THREAD_ID_2
         m = await bot2.send_photo(**kwargs)
-        bundle_add(bundle, "bot2", "Heaven", TARGET_CHAT_ID_2, m.message_id)
+        _sent(bundle, bundle_add(bundle, "bot2", "Heaven", TARGET_CHAT_ID_2, m.message_id, media=True), ver)
         log("✅ Sent photo to TG #2 (Heaven, EN)")
         if report: report.add("📱 Telegram", "Heaven", True)
     except Exception as e:
@@ -1766,8 +1852,9 @@ async def _user_send(acc, targets: list, send_one, timeout: int, kind: str,
     остальные таргеты этого аккаунта пропускаем (они повисли бы так же), идём дальше."""
     for i, (entity, topic, label) in enumerate(targets):
         try:
+            ver = bundle["ver"] if bundle else 0            # send_one берёт текст поста в момент отправки
             m = await asyncio.wait_for(send_one(entity, topic), timeout)
-            bundle_add(bundle, "user", label, acc["name"], entity, m.id)
+            _sent(bundle, bundle_add(bundle, "user", label, acc["name"], entity, m.id, media=kind == "photo"), ver)
             log(f"✅ Sent {kind} to {label}")
             if report: report.add("📱 Telegram", label, True)
         except asyncio.TimeoutError:
@@ -1822,15 +1909,24 @@ async def _user_account(acc, text: str, is_photo: bool, img_task: Optional[async
         _report_account_down(acc, report, _down_reason(acc))
         return
     client = acc["client"]
+    cur = lambda: _text(bundle, "en", text)[0]           # актуальная версия поста (трейдер мог поправить)
+
+    def to(entity, topic) -> dict:
+        """Ответом на нашу копию поста, на который ответил трейдер (в теме — тоже), иначе — в тему."""
+        eid = getattr(entity, "id", entity)
+        it = _reply_item(bundle, "user", lambda it: it["refs"][0] == acc["name"]
+                         and getattr(it["refs"][1], "id", it["refs"][1]) == eid)
+        rid = it["refs"][2] if it else topic
+        return {"reply_to": rid} if rid else {}
     if img:
         def send_one(entity, topic):
             bio = io.BytesIO(img)
             bio.name = "photo.jpg"     # Telethon берёт расширение из имени
-            return client.send_file(entity, bio, caption=text or "", **({"reply_to": topic} if topic else {}))
+            return client.send_file(entity, bio, caption=cur() or "", **to(entity, topic))
         await _user_send(acc, acc["targets"], send_one, USER_PHOTO_TIMEOUT, "photo", report, bundle)
     else:
         def send_one(entity, topic):
-            return client.send_message(entity, text, link_preview=False, **({"reply_to": topic} if topic else {}))
+            return client.send_message(entity, cur(), link_preview=False, **to(entity, topic))
         await _user_send(acc, acc["targets"], send_one, USER_SEND_TIMEOUT, "text", report, bundle)
 
 
@@ -1862,6 +1958,9 @@ async def _send_webhook_bee(dc_text: str, img_task: Optional[asyncio.Task], repo
     if not url:
         return
     img = await img_task if img_task is not None else None
+    dc_text, ver = _text(bundle, "en", dc_text)
+    quote = _quote(bundle)
+    dc_text = quote + dc_text if (dc_text or quote) else dc_text
     try:
         ids = []
         if img:
@@ -1872,8 +1971,9 @@ async def _send_webhook_bee(dc_text: str, img_task: Optional[asyncio.Task], repo
             ids = await asyncio.to_thread(_send_webhook_text, url, dc_text)
             log(f"✅ Webhook {label} текст")
             report.add("🌐 Discord webhook", label, True)
-        for mid in ids:
-            bundle_add(bundle, "webhook", f"Webhook {label}", url, mid)
+        for n, mid in enumerate(ids):
+            _sent(bundle, bundle_add(bundle, "webhook", f"Webhook {label}", url, mid, media=bool(img),
+                                     part=n, parts=len(ids), quote=quote), ver)
     except Exception as e:
         log(f"❌ Webhook {label} error: {repr(e)}")
         report.add("🌐 Discord webhook", label, False, str(e)[:60])
@@ -1886,6 +1986,8 @@ async def _send_tg3(context, is_photo: bool, file_id: Optional[str], en_text: st
     if not TARGET_CHAT_ID_3:
         return
     kw = {"message_thread_id": TARGET_MESSAGE_THREAD_ID_3} if TARGET_MESSAGE_THREAD_ID_3 else {}
+    kw.update(_tg_reply(bundle, "bot1", TARGET_CHAT_ID_3))
+    en_text, ver = _text(bundle, "en", en_text)
     try:
         if is_photo:
             m = await context.bot.send_photo(chat_id=TARGET_CHAT_ID_3, photo=file_id,
@@ -1895,7 +1997,7 @@ async def _send_tg3(context, is_photo: bool, file_id: Optional[str], en_text: st
                                                disable_web_page_preview=True, **kw)
         else:
             return
-        bundle_add(bundle, "bot1", TARGET_LABEL_3, TARGET_CHAT_ID_3, m.message_id)
+        _sent(bundle, bundle_add(bundle, "bot1", TARGET_LABEL_3, TARGET_CHAT_ID_3, m.message_id, media=is_photo), ver)
         log(f"✅ Sent {'photo' if is_photo else 'text'} to {TARGET_LABEL_3} (EN)")
         report.add("📱 Telegram", TARGET_LABEL_3, True)
     except Exception as e:
@@ -1941,8 +2043,11 @@ async def _handle_channel_post(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     raw_text = msg.text or msg.caption or ""
+    original = raw_text
+    key = (msg.chat.id, msg.message_id)
     tag = _src_tag(src)
     log(f"\n{'='*50}\n📨 Incoming{tag}:\n{raw_text[:400]}\n{'='*50}")
+    file_id = msg.photo[-1].file_id if msg.photo else None
 
     reason = block_reason(raw_text)
     if reason:
@@ -1950,6 +2055,8 @@ async def _handle_channel_post(update: Update, context: ContextTypes.DEFAULT_TYP
         head = cut_ad_tail(raw_text)
         if not head:
             log(f"🚫 Пост отфильтрован: {reason}")
+            # помним: трейдер может поправить его в нормальный сигнал — тогда спросим админа
+            _remember_src(key, {"blocked": True, "raw": original, "src": src, "file_id": file_id})
             await send_blocked_report(context.bot, raw_text, reason, tag=tag)
             return
         log(f"✂️ Вырезан рекламный хвост ({reason}) — сигнал уходит")
@@ -1958,20 +2065,44 @@ async def _handle_channel_post(update: Update, context: ContextTypes.DEFAULT_TYP
 
     tg_text = transform_for_telegram(raw_text)
     dc_text = transform_for_discord(raw_text) or ""
-    file_id = msg.photo[-1].file_id if msg.photo else None
-    await _dispatch(context, tg_text, dc_text, file_id, src=src)
+    # трейдер ответил на свой пост — найдём, куда мы его разослали, и ответим там же
+    rmsg = getattr(msg, "reply_to_message", None)
+    rb = by_src.get((msg.chat.id, rmsg.message_id)) if rmsg else None
+    reply = rb if rb is not None and "items" in rb else None
+    if rmsg:
+        log(f"↪ ответ на пост {rmsg.message_id}: " + ("отвечаю на наши копии" if reply else "его копий нет — обычным сообщением"))
+    await _dispatch(context, tg_text, dc_text, file_id, src=src, key=key, raw=original, reply=reply)
+
+
+# Пост в канале-источнике → что с ним сделано: связка отправок (bundle) или отметка «отфильтрован».
+# Нужно для правок: трейдер исправил пост — исправляем везде. Только в памяти (после перезапуска —
+# пусто: правку старого поста бот покажет админу).
+by_src: OrderedDict = OrderedDict()
+EDIT_KEEP = 500
+
+
+def _remember_src(key, rec):
+    if key is None:
+        return
+    by_src[key] = rec
+    by_src.move_to_end(key)
+    while len(by_src) > EDIT_KEEP:
+        by_src.popitem(last=False)
 
 
 async def _dispatch(context, tg_text: str, dc_text: str, file_id: Optional[str], force: bool = False,
-                    src: Optional[dict] = None):
+                    src: Optional[dict] = None, key=None, raw: str = "", reply: Optional[dict] = None):
     """Рассылка поста по всем направлениям. force — админ разрешил картинку вручную.
-    src — канал-источник (SOURCES): от него зависят webhook Bee и память сделок для тега."""
+    src — канал-источник (SOURCES): от него зависят webhook Bee и память сделок для тега.
+    key — (канал, id поста) в источнике, raw — текст как в источнике: для правок поста."""
     src = src or SOURCES[SOURCE_CHANNEL]
     # Сводка о доставке — копится по ходу, уходит в самом конце.
     # В превью — английский оригинал (dc_text), русский только запасной вариант.
     preview = (dc_text or tg_text or "фото").splitlines()[0][:60] if (dc_text or tg_text) else "фото"
     report  = Report(preview, _src_tag(src))
-    bundle  = new_bundle(preview)   # связка ID всех отправок — для /posts
+    bundle  = new_bundle(preview, tg_text, dc_text, raw, src)   # связка ID всех отправок — для /posts и правок
+    bundle["reply"] = reply         # пост — ответ трейдера на свой пост: отвечаем на наши копии того поста
+    _remember_src(key, bundle)
 
     # Отсчёт — с момента прихода поста. Каждое направление — своя очередь (см. _chain).
     # Фото: сначала проверка картинки (скачивание + OCR, несколько секунд) — дальше уходит
@@ -1988,6 +2119,7 @@ async def _dispatch(context, tg_text: str, dc_text: str, file_id: Optional[str],
                     if is_photo and not force else None)
     gate = lambda make: (lambda: _if_pass(verdict_task, make))
     ping = _ping_decide(dc_text, src)
+    bundle["ping"] = ping
 
     tasks = []
     if is_photo:
@@ -2003,8 +2135,203 @@ async def _dispatch(context, tg_text: str, dc_text: str, file_id: Optional[str],
         launchers.append(_chain("users", gate(lambda: _launch_users(dc_text, is_photo, img_task, report, bundle))))
         launchers.append(_chain("delayed", gate(lambda: delayed_send(dc_text, img_task, report, bot, file_id,
                                                                      bundle, arrived, ping))))
-    post = {"tg_text": tg_text, "dc_text": dc_text, "file_id": file_id, "src": src["id"]}
+    post = {"tg_text": tg_text, "dc_text": dc_text, "file_id": file_id, "src": src["id"], "key": key, "raw": raw,
+            "reply": reply}
     asyncio.create_task(_report_when_done(bot, report, bundle, tasks, launchers, verdict_task, post))
+
+
+# ── Правки поста трейдером ────────────────────────────────────────────────────
+#
+# Трейдер исправил пост в своём канале → Junction исправил копию в архиве → сюда приходит правка.
+# Новая версия проходит тот же фильтр: дописал рекламу/ссылку/@ник — правка не применяется (или
+# применяется без рекламного хвоста), админу — «было → стало». Иначе правятся все уже отправленные
+# копии (Telegram-боты, аккаунты, вебхуки, Discord-каналы), а ещё не отправленные уйдут сразу новыми.
+
+def _flat(s: str, n: int = 400) -> str:
+    return html.escape(" / ".join(l.strip() for l in (s or "").splitlines() if l.strip())[:n]) or "(без текста)"
+
+
+async def _discord_patch(url: str, headers: dict, content: str) -> str:
+    """Изменить сообщение Discord (вебхук или аккаунт). '' — получилось, иначе причина.
+    Повтор — только на 429 (правка, в отличие от отправки, дубля не даёт)."""
+    for attempt in range(SLOWMODE_RETRIES):
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+            async with s.patch(url, json={"content": content}, headers=headers) as r:
+                if r.status in (200, 204):
+                    return ""
+                body = await r.text()
+        if r.status != 429 or attempt == SLOWMODE_RETRIES - 1:
+            return f"HTTP {r.status}: {body[:100]}"
+        await asyncio.sleep(_retry_after(body))
+    return "HTTP 429"
+
+
+async def _edit_item(bundle: dict, item: dict) -> str:
+    """Поправить одно отправленное сообщение под текущую версию поста. '' — получилось, иначе причина."""
+    text = bundle["tg"] if item["lang"] == "ru" else bundle["dc"]
+    kind, refs = item["kind"], item["refs"]
+    try:
+        if kind in ("bot1", "bot2"):
+            bot = APP_BOT if kind == "bot1" else Bot(token=BOT_TOKEN_2)
+            if item["media"]:
+                await bot.edit_message_caption(chat_id=refs[0], message_id=refs[1], caption=text[:1024] or None)
+            elif text:
+                await bot.edit_message_text(text=text, chat_id=refs[0], message_id=refs[1], parse_mode=item["pm"],
+                                            disable_web_page_preview=True)
+            else:
+                return "текст стёрт — пустого сообщения в Telegram не бывает"
+        elif kind == "user":
+            acc = next((a for a in user_accounts if a["name"] == refs[0]), None)
+            if acc is None or acc.get("dead"):
+                return "аккаунт не подключён"
+            if not text and not item["media"]:
+                return "текст стёрт — пустого сообщения в Telegram не бывает"
+            await asyncio.wait_for(acc["client"].edit_message(refs[1], refs[2], text), USER_SEND_TIMEOUT)
+        elif kind == "webhook":
+            text = item.get("quote", "") + text
+            parts = split_text(text) if text else [""]
+            if len(parts) != item["parts"]:
+                return "длинный пост: изменилось число частей — поправьте вручную"
+            return await _discord_patch(f"{refs[0]}/messages/{refs[1]}", {}, parts[item["part"]])
+        elif kind == "selfbot":
+            if item.get("reply"):
+                return ""                                   # отдельный тег-ответ — его не правим
+            body = pings.with_tag(text, item["role"]) if item["role"] else text
+            if not body and not item["media"]:
+                return "текст стёрт — пустого сообщения в Discord не бывает"
+            return await _discord_patch(f"{DISCORD_API}/channels/{refs[0]}/messages/{refs[1]}", discord_headers(), body)
+        return ""
+    except Exception as e:
+        if "not modified" in repr(e).lower():
+            return ""                                       # Telegram: «не изменилось» — это не ошибка
+        return (str(e) or repr(e))[:100]
+
+
+async def _discord_ping_reply(channel_id: str, message_id: str, role: str):
+    """Тег роли отдельным ответом на наш пост: тег, дописанный правкой, Discord участникам не присылает."""
+    def build():
+        return dict(json={"content": f"<@&{role}>",
+                          "message_reference": {"message_id": message_id, "fail_if_not_exists": False}},
+                    headers=discord_headers())
+    return await _discord_send(build, channel_id, "тег-ответ")
+
+
+async def handle_edited_post(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async with post_lock:                 # по порядку с новыми постами; сами правки идут в фоне
+        await _handle_edit(update, context)
+
+
+async def _handle_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.edited_channel_post
+    src = SOURCES.get(msg.chat.id) if msg else None
+    if src is None:
+        return
+    raw = msg.text or msg.caption or ""
+    key = (msg.chat.id, msg.message_id)
+    tag = _src_tag(src)
+    rec = by_src.get(key)
+    if rec is None:
+        log(f"✏️ Правка поста {key}{tag}, которого нет в памяти (был до перезапуска) — показываю админу")
+        await _deliver_report(context.bot,
+                              f"✏️ <b>Трейдер изменил пост</b>{html.escape(tag)} · {_hm()}\nПост был до перезапуска "
+                              "бота — исправить копии не могу, в таргетах осталась прежняя версия.\n\n"
+                              f"<b>Стало:</b> <i>{_flat(raw)}</i>")
+        return
+    if raw == rec["raw"]:
+        return                                              # отметка «изменено» без смены текста
+    old_raw, rec["raw"] = rec["raw"], raw
+    log(f"\n✏️ Правка{tag}: {old_raw[:100]!r} → {raw[:100]!r}")
+    was_now = f"<b>Было:</b> <i>{_flat(old_raw)}</i>\n<b>Стало:</b> <i>{_flat(raw)}</i>"
+
+    # новая версия — через тот же фильтр, что и новый пост
+    reason, head = block_reason(raw), raw
+    if reason:
+        head = cut_ad_tail(raw)
+        if not head:
+            log(f"🚫 Правка не применена: {reason}")
+            await _deliver_report(context.bot,
+                                  f"⚠️ <b>Трейдер изменил пост — в новой версии {html.escape(reason)}</b>"
+                                  f"{html.escape(tag)} · {_hm()}\nПравку никуда не применяю — в таргетах остаётся "
+                                  f"прежняя версия.\n\n{was_now}")
+            return
+    tg, dc = transform_for_telegram(head) or "", transform_for_discord(head) or ""
+    cut = f"\n✂️ <i>дописанное вырезано: {html.escape(reason)}</i>" if reason else ""
+
+    held = rec.get("held")
+    if held is not None and held in held_posts:             # пост ждёт решения админа (картинка)
+        held.update(tg_text=tg, dc_text=dc, raw=raw)
+        await _deliver_report(context.bot,
+                              f"✏️ <b>Трейдер изменил задержанный пост</b>{html.escape(tag)} · {_hm()}\n"
+                              f"«Всё равно переслать» отправит уже новую версию.{cut}\n\n{was_now}")
+        return
+    if held is not None:
+        log("✏️ Правка поста, который админ убрал из задержанных, — ничего не делаю")
+        return                                              # «Убрать» (после «Переслать» тут уже новая связка)
+    if rec.get("blocked"):                                  # был отфильтрован целиком, теперь проходит
+        post = {"tg_text": tg, "dc_text": dc, "file_id": rec.get("file_id"), "src": src["id"], "key": key, "raw": raw}
+        rec["held"] = await _report_held(
+            context.bot, "review", "трейдер исправил отфильтрованный пост — теперь фильтр его пропускает", post,
+            head=f"✏️ <b>Отфильтрованный пост исправлен — нужна ваша проверка</b>{html.escape(tag)}")
+        return
+
+    bundle = rec
+    if bundle["deleted"]:
+        return
+    if tg == bundle["tg"] and dc == bundle["dc"]:
+        log("✏️ Правка не меняет того, что ушло в таргеты")
+        if reason:
+            await _deliver_report(context.bot,
+                                  f"✂️ <b>Трейдер дописал в пост {html.escape(reason)}</b>{html.escape(tag)} · {_hm()}\n"
+                                  f"Вырезал — в таргетах всё как было.\n\n{was_now}")
+        return
+    old_dc = bundle["dc"]
+    bundle["tg"], bundle["dc"] = tg, dc
+    bundle["ver"] += 1                       # ещё не отправленное уйдёт сразу новой версией (_sent / _text)
+
+    # тег роли: правка, которая меняет сделку (стоп .159 → .153, к карточке дописан сигнал), — новое событие
+    new_ping = None
+    if pings.CONFIG:
+        try:
+            if pings.trade_changed(old_dc, dc):
+                new_ping = src["pinger"].decide(dc)
+            else:
+                src["pinger"].learn(dc)
+        except Exception as e:
+            log(f"⚠️ Тег: сбой правила на правке ({repr(e)})")
+    if new_ping and not bundle["ping"]:
+        bundle["ping"] = new_ping            # Discord-каналы, куда пост ещё не ушёл, получат тег в тексте
+    asyncio.create_task(_run_edits(context.bot, bundle, new_ping, tag, was_now + cut))
+
+
+async def _run_edits(bot: Bot, bundle: dict, new_ping: Optional[str], tag: str, was_now: str):
+    """Поправить все уже отправленные копии поста (по одной, мягким темпом) и прислать админу итог."""
+    items = [it for it in list(bundle["items"]) if not it.get("reply")]
+    lines, good = [], 0
+    for it in items:
+        err = await _edit_item(bundle, it)
+        good += not err
+        if err:
+            lines.append(f"❌ {html.escape(it['label'])} — <i>{html.escape(err)}</i>")
+        if it["kind"] in ("selfbot", "webhook"):
+            await asyncio.sleep(0.4)
+    pinged = []
+    if new_ping:
+        for it in items:
+            role = pings.role_for(it.get("name", ""), it["refs"][0]) if it["kind"] == "selfbot" else None
+            if role:
+                mid = await _discord_ping_reply(it["refs"][0], it["refs"][1], role)
+                if mid:
+                    pinged.append(it.get("name", ""))
+                    bundle_add(bundle, "selfbot", f"{it['label']} · тег", it["refs"][0], mid, reply=True,
+                               name=it.get("name", ""))
+    log(f"✏️ Правка применена: {good}/{len(items)}" + (f", тег-ответ: {', '.join(pinged)}" if pinged else ""))
+    later = "" if len(items) else "\nКопии ещё не разосланы — уйдут сразу новой версией."
+    await _deliver_report(bot,
+                          f"{'✏️' if good == len(items) else '⚠️'} <b>Трейдер изменил пост — исправлено "
+                          f"{good}/{len(items)}</b>{html.escape(tag)} · {_hm()}{later}\n\n{was_now}"
+                          + (f"\n🔔 <i>сделка изменилась — тег роли ответом ({html.escape(new_ping)}): "
+                             f"{html.escape(', '.join(pinged))}</i>" if pinged else "")
+                          + ("\n\n" + "\n".join(lines) if lines else ""))
 
 
 def _chat_role(chat_id: int) -> str:
@@ -2072,6 +2399,7 @@ def main():
     app.add_handler(CallbackQueryHandler(cb_held_force,    pattern=r"^hforce:\d+$"))
     app.add_handler(CallbackQueryHandler(cb_held_drop,     pattern=r"^hdrop:\d+$"))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST, handle_channel_post))
+    app.add_handler(MessageHandler(filters.UpdateType.EDITED_CHANNEL_POST, handle_edited_post))
     app.add_handler(ChatMemberHandler(on_my_member, ChatMemberHandler.MY_CHAT_MEMBER))
 
     print("🚀 Signal filter bot started", flush=True)
@@ -2082,7 +2410,8 @@ def main():
         print(f"📤 {TARGET_LABEL_3}: {TARGET_CHAT_ID_3} (EN, основной бот) · {_tg3_from()}", flush=True)
     # явно: my_chat_member («меня добавили в канал») Telegram по умолчанию может не присылать
     app.run_polling(drop_pending_updates=True,
-                    allowed_updates=["message", "channel_post", "callback_query", "my_chat_member"])
+                    allowed_updates=["message", "channel_post", "edited_channel_post", "callback_query",
+                                     "my_chat_member"])
 
 
 if __name__ == "__main__":
