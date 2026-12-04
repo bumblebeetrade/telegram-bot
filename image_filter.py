@@ -108,7 +108,9 @@ NOISE_PHRASES = ["retweet", "max like", "max support", "shared live on twitter",
 # (сентябрь–ноябрь 2026), X и апрельского архива 200-2k — ни один сигнал не задет.
 CALL_REGEX = [
     (r"\b\d+\s*likes?\b", "просьба лайков"),
-    (r"\blikes?\s+(?:please|pls|plz|for|if|needed|guys)\b", "просьба лайков"),
+    # «4H chart looks like if $BTC close above…» (Zipsy, 17.10) — это не просьба лайков
+    (r"(?<!\blook )(?<!\blooks )(?<!\blooked )(?<!\bseems )(?<!\bseem )(?<!\bfeels )(?<!\bfeel )(?<!\bsounds )"
+     r"\blikes?\s+(?:please|pls|plz|for|if|needed|guys)\b", "просьба лайков"),
     (r"\b(?:drop|give|hit|smash|leave|send|need|want)\b(?:\s+\w+){0,2}\s+(?:likes|a\s+like)\b", "просьба лайков"),
     (r"\b(?:drop|leave|give|send)\s+(?:a\s+|some\s+)?(?:reactions?|❤️|♥️|❤|🔥|👍)", "просьба реакций"),
     (r"\breact(?:ions?)?\s+(?:with|please|pls|if|for|below)\b", "просьба реакций"),

@@ -139,6 +139,9 @@ SEND_DELAY_MIN   = float(os.getenv("SEND_DELAY_MIN", "5") or "5")
 SEND_DELAY_MAX   = float(os.getenv("SEND_DELAY_MAX", "7") or "7")
 BRIDGE_DELAY_MIN = float(os.getenv("BRIDGE_DELAY_MIN", "10") or "10")
 BRIDGE_DELAY_MAX = float(os.getenv("BRIDGE_DELAY_MAX", "10") or "10")
+# Порядок selfbot-каналов: первые DISCORD_FIRST каналов из DISCORD_CHANNELS — строго по списку (важные
+# сообщества получают сигнал раньше), остальные — вперемешку заново на каждый пост. 0 — все вперемешку.
+DISCORD_FIRST    = max(0, int(os.getenv("DISCORD_FIRST", "0") or "0"))
 
 # Проверка картинок (OCR, как у бота 5k-50k):
 #   strict (по умолчанию) — дальше уходят только карточки сделок/ордеров и балансы;
@@ -413,8 +416,10 @@ def _sec(a: float, b: float) -> str:
 
 
 def _delay_text() -> str:
+    order = (f"первые {DISCORD_FIRST} — по списку, остальные вперемешку" if DISCORD_FIRST
+             else "каналы вперемешку")
     return (f"{_sec(BRIDGE_DELAY_MIN, BRIDGE_DELAY_MAX)} сек от прихода поста, "
-            f"между каналами {_sec(SEND_DELAY_MIN, SEND_DELAY_MAX)} сек")
+            f"между каналами {_sec(SEND_DELAY_MIN, SEND_DELAY_MAX)} сек, {order}")
 
 
 async def send_blocked_report(bot: Bot, raw_text: str, reason: str, sent: str = "", tag: str = ""):
@@ -804,7 +809,10 @@ async def delayed_send(text: str, img_task: Optional[asyncio.Task], report: Repo
     # отправки ставим в очереди каналов сразу; внутри поста — паузы 7-10 сек между каналами
     tasks, at = [], time.time()
     if DISCORD_TOKEN:
-        targets = [(n, all_channels[n]) for n in active_channels if n in all_channels]
+        names = [n for n in all_channels if n in active_channels]      # порядок как в DISCORD_CHANNELS
+        rest = names[DISCORD_FIRST:]
+        random.shuffle(rest)                                            # остальные — вперемешку на каждый пост
+        targets = [(n, all_channels[n]) for n in names[:DISCORD_FIRST] + rest]
         if not targets:
             log("⏭ Selfbot: нет активных каналов")
         for i, (name, channel_id) in enumerate(targets):
