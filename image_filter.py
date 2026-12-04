@@ -584,7 +584,10 @@ CHART_RE = re.compile(r"/\s*(?:u\.?s\.?\s*dollar|tetherus)|24h\s*(?:high|low)|la
                       # подпись TradingView «BTCUSDT.P · 1h · BINANCE», «ETHUSDT SPOT · 1D · Bybit»
                       r"|[a-z0-9]{2,12}usdt(?:\.p|\s?spot|\s?perp)?\s*[·•|.,\-]?\s*\d{1,3}\s?[mhdw](?![a-z])"
                       # строка свечи TradingView «O2,687.88 H2,743.21 L2,667.04 C2,742.05»
-                      r"|(?<![a-z])o\s?[\d,.]{3,}\s*h\s?[\d,.]{3,}\s*l\s?[\d,.]{3,}\s*c\s?[\d,.]{3,}")
+                      r"|(?<![a-z])o\s?[\d,.]{3,}\s*h\s?[\d,.]{3,}\s*l\s?[\d,.]{3,}\s*c\s?[\d,.]{3,}"
+                      # водяной знак TradingView, графики Coinglass, карта ликвидаций (Zipsy, 04.12: «Created with
+                      # TradingView.com … ·1h-Binance», «BTC Exchange Liquidation Map · Binance OKX Bybit»)
+                      r"|created\s*with\s*tradingview|tradingview\.com|coinglass|liquidation\s*(?:heat\s*)?map")
 # оси графика без подписей (тепловая карта ликвидаций и т. п.): цены по оси и метки времени
 AXIS_PRICE_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])|(?<![\d.,])\d{4,6}(?:\.\d+)?(?![\d,])")
 AXIS_TIME_RE = re.compile(r"\d{2}-\d{2}\s?\d{1,2}:\d{2}|(?<!\d)\d{1,2}:\d{2}(?!\d)")
