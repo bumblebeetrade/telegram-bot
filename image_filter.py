@@ -112,13 +112,17 @@ CALL_REGEX = [
     (r"(?<!\blook )(?<!\blooks )(?<!\blooked )(?<!\bseems )(?<!\bseem )(?<!\bfeels )(?<!\bfeel )(?<!\bsounds )"
      r"\blikes?\s+(?:please|pls|plz|for|if|needed|guys)\b", "просьба лайков"),
     (r"\b(?:drop|give|hit|smash|leave|send|need|want)\b(?:\s+\w+){0,2}\s+(?:likes|a\s+like)\b", "просьба лайков"),
+    # Zipsy 05–06.12: «Take this likes to 100 till Tommorow», «Do maximum likes so that I can know…»
+    # «likes» — только множественное: «Do you like Low cap signals?» (Arki 5k, 30.11) — не просьба лайков
+    (r"\b(?:take|make|get|do|push|reach)\b(?:\s+\w+){0,2}\s+likes\b|\blikes?\s+(?:to|till|until)\s+\d+"
+     r"|\b(?:max(?:imum)?|min(?:imum)?|more)\s+likes?\b", "просьба лайков"),
     (r"\b(?:drop|leave|give|send)\s+(?:a\s+|some\s+)?(?:reactions?|❤️|♥️|❤|🔥|👍)", "просьба реакций"),
     (r"\breact(?:ions?)?\s+(?:with|please|pls|if|for|below)\b", "просьба реакций"),
     (r"\bcomment\s+(?:below|done|yes|if)\b", "просьба комментариев"),
     (r"\bfollow\s+(?:me|us|my|our|for|on|the\s+page)\b", "призыв подписаться (follow)"),
     (r"\bfollow\b.{0,25}\b(?:twitter|insta\w*|account|page|youtube|tiktok|x\.com)\b", "призыв подписаться (follow)"),
     (r"\bsub(?:s)?\s+to\b", "призыв подписаться"),
-    (r"\bjoin\b.{0,30}\b(?:group|channel|community|discord|vip|premium|copy|link|team|squad|server)\b",
+    (r"\bjoin\b.{0,30}\b(?:group|channel|community|discord|vip|premium|copy|link|team|squad|server|challenges?)\b",
      "призыв вступить"),
     (r"\bvip\b", "VIP"),
     (r"\bfree\s+(?:group|channel|signals?|trial|access|vip|entry|telegram|tg)\b", "бесплатная группа / доступ"),
@@ -188,6 +192,12 @@ META_REGEX = [
     (r"\b(?:who|anyone|how\s+many\s+of\s+you)\b.{0,25}\b(?:wants?|wanna|interested|ready)\s+(?:to\s+)?join",
      "набор людей"),
     (r"\breactions?\b|\b\d+\s*\+?\s*(?:hearts?|comments?|retweets?|rts?)\b", "просьба реакций"),
+    # Zipsy 05–06.12: «I am deleting this challenge last 24hrs to join 200 - 800$ challenge for free»,
+    # «I will add you without fee», «Just completed paid challenge», «…for getting paid members»
+    (r"\b(?:delet\w*|remov\w*|clos(?:e|ing)|end(?:ing)?|stop(?:ping)?)\s+(?:this|the|our|my|current)\s+"
+     r"(?:challenge|group|channel)\b", "речь о группе / челлендже"),
+    (r"\bfor\s+free\b|\bwithout\s+(?:any\s+)?fees?\b|\bfree\s+of\s+(?:cost|charge)\b", "бесплатно (набор людей)"),
+    (r"\bpaid\s+(?:challenges?|members?|subscribers?|users?|version|plans?|access)\b", "платный челлендж / участники"),
 ]
 # Ещё на шаг вперёд (27.11.2026, по просьбе пользователя «предвидеть»): чем обычно торгуют каналы с
 # сигналами, когда челлендж кончается, — обучение, управление чужими деньгами, оплата по-индийски (UPI),
