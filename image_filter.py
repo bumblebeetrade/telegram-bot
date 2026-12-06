@@ -196,6 +196,9 @@ META_REGEX = [
     # «I will add you without fee», «Just completed paid challenge», «…for getting paid members»
     (r"\b(?:delet\w*|remov\w*|clos(?:e|ing)|end(?:ing)?|stop(?:ping)?)\s+(?:this|the|our|my|current)\s+"
      r"(?:challenge|group|channel)\b", "речь о группе / челлендже"),
+    # «Deleting group after this trade», «group deleted» — удаление и без «this/the» (06.12, «предвидеть»)
+    (r"\b(?:delet\w*|remov\w*)\s+(?:\w+\s+)?(?:groups?|channels?|challenges?|community)\b"
+     r"|\b(?:groups?|channels?|challenges?|community)\s+(?:\w+\s+)?(?:deleted|removed)\b", "удаление группы / канала"),
     (r"\bfor\s+free\b|\bwithout\s+(?:any\s+)?fees?\b|\bfree\s+of\s+(?:cost|charge)\b", "бесплатно (набор людей)"),
     (r"\bpaid\s+(?:challenges?|members?|subscribers?|users?|version|plans?|access)\b", "платный челлендж / участники"),
 ]
