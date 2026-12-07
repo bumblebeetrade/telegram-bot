@@ -119,6 +119,9 @@ CALL_REGEX = [
     (r"\b(?:drop|leave|give|send)\s+(?:a\s+|some\s+)?(?:reactions?|❤️|♥️|❤|🔥|👍)", "просьба реакций"),
     (r"\breact(?:ions?)?\s+(?:with|please|pls|if|for|below)\b", "просьба реакций"),
     (r"\bcomment\s+(?:below|done|yes|if)\b", "просьба комментариев"),
+    # Zipsy 200-800, 07.12: опрос в канале и к нему «Please vote everyone», «57 members 20 votes?» — по всей
+    # истории Arki и Zipsy «vote/poll» встречается только в рекламе
+    (r"\b(?:vot(?:e|es|ed|ing)|polls?)\b", "просьба голосовать / опрос"),
     (r"\bfollow\s+(?:me|us|my|our|for|on|the\s+page)\b", "призыв подписаться (follow)"),
     (r"\bfollow\b.{0,25}\b(?:twitter|insta\w*|account|page|youtube|tiktok|x\.com)\b", "призыв подписаться (follow)"),
     (r"\bsub(?:s)?\s+to\b", "призыв подписаться"),
@@ -201,6 +204,9 @@ META_REGEX = [
      r"|\b(?:groups?|channels?|challenges?|community)\s+(?:\w+\s+)?(?:deleted|removed)\b", "удаление группы / канала"),
     (r"\bfor\s+free\b|\bwithout\s+(?:any\s+)?fees?\b|\bfree\s+of\s+(?:cost|charge)\b", "бесплатно (набор людей)"),
     (r"\bpaid\s+(?:challenges?|members?|subscribers?|users?|version|plans?|access)\b", "платный челлендж / участники"),
+    # «57 members 20 votes?» (Zipsy 07.12), «60+ members paid…», «11k followers completed» — речь об участниках
+    # группы; в истории Arki и Zipsy слово встречается только в таких постах
+    (r"\b(?:members?|subscribers?|followers?)\b", "речь об участниках / подписчиках"),
 ]
 # Ещё на шаг вперёд (27.11.2026, по просьбе пользователя «предвидеть»): чем обычно торгуют каналы с
 # сигналами, когда челлендж кончается, — обучение, управление чужими деньгами, оплата по-индийски (UPI),
