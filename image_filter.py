@@ -454,6 +454,18 @@ TG_UI_RE = [
      "скрин Telegram-канала (подписчики)"),
     (r"forwarded\s*from|переслано\s*из", "пересланное из другого канала"),
     (r"leave\s*a\s*comment|комментари", "скрин Telegram-канала (комментарии)"),
+    # 08.12.2026: русский интерфейс и 24-часовое время — по тому, как OCR прочитал HD-макеты телефона
+    # («Переслано из» → «epecnaHo W3», «изменено 19:05» → «W3MeHeHo 19:05», «345 участников» → «345y4aCTHMKOB»,
+    # «Сообщение» → «Coo6weHne», «Включить звук» → «BKIO4NTb 3ByK», «Вчера в 20:12» → «Buepa B 20:12»)
+    (r"epec[nh]aho", "пересланное из другого канала"),
+    (r"edited\s?\d{1,2}[:.]\d{2}|3[mм][eе][hн][eе][hн][oо]\s?\d{1,2}[:.]\d{2}", "скрин Telegram (изменённый пост)"),
+    (r"kommeht", "скрин Telegram-канала (комментарии)"),
+    (r"y[4чu]ac[tт]h|o[aд]n[nиu]?c[4чu][иun]?k", "скрин Telegram-канала (подписчики)"),
+    (r"coo6[wщ]e[hн]|write\s?a\s?message|(?<![a-z])broadcast|(?<![a-z])(?:un)?mute(?![a-z])|(?<![a-z])discuss(?![a-z])"
+     r"|3byk|[0o]6cy[aд]|bc[tr]yn[uиa]?[tт]b|o[aд]n[nиu]{1,2}ca[tт]b|ha[nmuи]{1,2}ca[tт]b",
+     "скрин Telegram (поле сообщения / кнопки канала)"),
+    (r"(?:b[uч4]epa|ce[rг]o[aд]h[aя])\s?b\s?\d{1,2}[:.]\d{2}|hea[aд]bho|ne[uч4]atae[tт]|o[tт]be[tт][nhvиu][tт]b",
+     "скрин Telegram-чата"),
 ]
 PROMO_RE = [
     (r"(?<![a-z])(?:[nm]pomo|промо)", "промокод"),
@@ -489,7 +501,16 @@ SOCIAL_RE = [
     (r"(?<![a-z])(?:reposts?|retweets?|bookmarks?|likes)(?![a-z])|translate\s?post|show\s?(?:more|replies)"
      r"|(?<![a-z])(?:x|twitter)\.com", "скрин X/Twitter"),
     (r"today\s?at\s?\d{1,2}:\d{2}", "скрин Discord"),
+    # 08.12.2026: страница поста X и Discord с телефона («Yesterday at 20:12», «Message #200-2k», «25 Online» —
+    # настоящий скрин канала Bee прошёл как карточка)
+    (r"\d\s?quotes?(?![a-z])|post\s?your\s?reply|replying\s?to|show\s?this\s?thread", "скрин X/Twitter"),
+    (r"\d[km]?\s?views(?![a-z])", "скрин соцсети (просмотры)"),
+    (r"yesterday\s?at\s?\d{1,2}[:.]\d{2}|message\s?#", "скрин Discord"),
+    (r"\d\s?online(?![a-z])", "скрин чата (кто онлайн)"),
 ]
+# 08.12.2026: лента Telegram в 24-часовом формате — отдельная строка «1.2K 19:05» / «382 19:05» (просмотры и время)
+# (просмотры и время разделены пробелом или K/M — иначе под шаблон попала бы голая метка «02:37» с оси графика)
+TG_FOOTER24_RE = re.compile(r"\s*\d{1,3}(?:[.,]\d{1,2})?(?:\s?[km]\s?|\s)\d{1,2}:\d{2}\s*")
 # Лента Telegram: под каждым постом «просмотры время» («382 2:55 PM»), между днями — «September 13».
 # 20.11.2026 трейдер выложил скрин своего же поста в канале с карточкой — такие не пересылаем
 # вовсе, хватает одной подписи. OCR читает её по-разному: «O1027:03AM» (глаз — как «O»),
@@ -564,8 +585,9 @@ def image_verdict(ocr_lines: list[str], qr: str = "") -> tuple[bool, str]:
         brand = next((b for b in IMAGE_BRANDS if b in low), None) or _fuzzy_brand(low)
         if brand:
             add(f"бренд биржи «{brand}»")
-    # @username — но не почта «…@gmail.com» (её ловит отдельное правило ниже)
-    if re.search(r"@[a-z_]{4,}(?![a-z_]*\.[a-z]{2,})", low):
+    # @username — но не почта «…@gmail.com» (её ловит отдельное правило ниже); с 08.12 и с цифрой в начале
+    # («@0xZipsy»), но не цена «@64000» / «@120k»
+    if re.search(r"@(?:[a-z_]{4,}|\d+[a-z]{2,}[a-z0-9]*)(?![a-z0-9_]*\.[a-z]{2,})", low):
         add("упоминание @username")
     # имя трейдера (скрин его канала, профиль) — такие картинки не пересылаем вовсе
     if re.search(r"\barkii?\b", low):
@@ -573,7 +595,8 @@ def image_verdict(ocr_lines: list[str], qr: str = "") -> tuple[bool, str]:
     for pattern, why in TG_UI_RE + PROMO_RE + SOCIAL_RE + FUTURE_IMAGE_RE:
         if re.search(pattern, low) or re.search(pattern, compact):
             add(why)
-    if re.search(TG_FOOTER_RE, low) or re.search(TG_FOOTER_RE, compact):
+    if (re.search(TG_FOOTER_RE, low) or re.search(TG_FOOTER_RE, compact)
+            or any(TG_FOOTER24_RE.fullmatch(line.lower()) for line in ocr_lines)):
         add("скрин Telegram-канала (просмотры и время поста)")
     elif re.search(AMPM_RE, low) or re.search(AMPM_RE, compact):
         add("скрин ленты соцсети (время поста)")
