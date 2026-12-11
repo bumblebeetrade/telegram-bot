@@ -1390,8 +1390,8 @@ DROP_LINE_PATTERNS = [
     r"(?i)trade\s+responsibly",
     r"(?i)limited\s+slots",
     r"(?i)full\s+transparency",
-    r"(?i)same\s+entries",
-    r"(?i)same\s+exits",
+    # слоган рекламы копитрейдинга целиком; «Entered again with same entries» — обычный вход (11.12)
+    r"(?i)same\s+entries\W{0,3}(?:(?:and|&)\s*)?same\s+exits|same\s+exits\W{0,3}(?:(?:and|&)\s*)?same\s+entries",
 ]
 
 DROP_LINE_RE = [re.compile(p, re.IGNORECASE) for p in DROP_LINE_PATTERNS]

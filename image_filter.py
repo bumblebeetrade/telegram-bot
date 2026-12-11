@@ -36,7 +36,9 @@ ARKI_BLOCKED_PHRASES = [
     "steps and conditions to follow",
     "minimum $100", "deposit",
     "trade responsibly", "limited slots",
-    "full transparency", "same entries", "same exits",
+    # «same entries» / «same exits» поодиночке — обычная речь Zipsy («Entered again with same entries»,
+    # 12.10–07.12 такие входы резались); слоган рекламы копитрейдинга целиком — в CALL_REGEX
+    "full transparency",
     "paid group",
     "i will add them",
     "add them in my",
@@ -139,6 +141,13 @@ CALL_REGEX = [
      r"(?:plan|access|membership)\b|\bmembership\b|\bdiscount\b|\b\d+\s*%\s*off\b|\bpurchase\b|\bbuy\s+(?:my|our|the)\s+"
      r"(?:course|plan|access|membership|signals?)\b", "цена / оплата"),
     (r"\bmirror\s+(?:my|our)\b|\bauto[\s-]?trad", "копитрейдинг"),
+    # слоган рекламы копитрейдинга BloFin (Zipsy, 10.06): «Same entries. Same exits. Full transparency.»
+    (r"\bsame\s+entries\W{0,3}(?:(?:and|&)\s*)?same\s+exits\b|\bsame\s+exits\W{0,3}(?:(?:and|&)\s*)?same\s+entries\b",
+     "копитрейдинг (same entries, same exits)"),
+    # 11.12.2026 наперёд: ссылка «в профиле» («Check my profile for the link», «Link in my profile», «Check my bio»).
+    # Голого «profile» нет: «volume profile» — термин анализа графика
+    (r"\b(?:my|our)\s+(?:profile|bio)\b|\bprofile\s+link\b|\b(?:check|visit|open|see|tap|click)\s+(?:on\s+)?(?:the\s+)?"
+     r"(?:profile|bio)\b|\blinks?\b.{0,20}\b(?:in|on|at)\s+(?:the\s+)?(?:profile|bio|description)\b", "ссылка в профиле"),
     (r"\bdownload\b.{0,20}\bapp\b|\bnon[\s-]?kyc\b|\bno[\s-]?kyc\b", "реклама приложения / биржи"),
 ]
 SALES_REGEX = [
@@ -174,6 +183,9 @@ FUTURE_REGEX = [
     (r"\b(?:my|our|free|vip|private|paid)\s+(?:tg|discord|whatsapp)\b|\btg\s+(?:group|channel|link)\b"
      r"|\b(?:my|our)\s+(?:twitter|x\s+(?:account|handle|page|profile))\b", "своя группа / соцсеть"),
     (r"\binvit(?:e|ation)\s+(?:code|link|friends?)\b", "инвайт"),
+    # 11.12.2026: ссылка / «вступай» со стрелкой («Link 👇», «Join 👉», «👉 Join») — сама ссылка бывает отдельным постом
+    (r"\b(?:links?|join)\b\s*[:\-–!]*\s*(?:👇|⬇|👉|➡|🔽|🔗)|(?:👇|⬇|👉|➡|🔽|🔗)️?\s*(?:links?|join)\b",
+     "ссылка / призыв со стрелкой"),
     (r"\b(?:drop|comment|send|share|post)\s+(?:your|ur)\s+(?:uid|wallets?|address|id|emails?|numbers?|usernames?|details)\b",
      "просьба данных"),
     (r"\bdonat(?:e|ion|ions)\b|\bbuy\s+me\s+a\s+coffee\b|\btip\s+(?:me|jar)\b", "донаты"),
@@ -240,6 +252,44 @@ AHEAD_REGEX = [
     # адрес кошелька или контракта Solana (base58, 32–44 знака, цифры и буквы вперемешку)
     (r"\b(?=[a-z0-9]{32,44}\b)(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{32,44}\b", "адрес кошелька / контракта"),
 ]
+# Реклама по-русски (11.12.2026, наперёд). Трейдеры пишут по-английски: в истории Arki и Zipsy русского нет,
+# кроме шапки «🚀 Новый твит от …» старого зеркала X. Поэтому русские слова про рекламу, ссылки, оплату,
+# группы и соцсети режем широко. Проверяется отдельный текст с русскими буквами (normalize_text переводит
+# русские «а», «о», «р»… в латиницу), латинские двойники внутри русских слов («pеклама») — обратно в русские.
+RU_REGEX = [
+    (r"партнер|рефер|рефк|реф\.?\s*ссылк|промо-?код|бонус|кэшб[эе]к|кешб[эе]к|розыгр|разыгр|конкурс|приз[аыо]|эйрдроп"
+     r"|аирдроп|халяв|бесплатн|скидк|реклам|спонсор", "реклама / бонусы"),
+    (r"подпис|подпиш|вступ|присоедин|переход(?:и|ите)\b|ссылк|регистр|регай|зарегай|личк|\bв\s+лс\b|личные\s+сообщ|директ"
+     r"|пиш(?:и|ите)\s+мне|лайк|реакци|репост|ретвит|поделит|поделис|колокольчик|уведомлен|закреп|профил|описани", "призыв"),
+    (r"оплат|платн|заплат|стоимост|кошел[её]к|перевед|переведи|донат|чаевы|приватн|\bвип|випк|мест[ао]?\s+ограничен"
+     r"|осталось\s+\d+\s+мест|набор\s+(?:в|открыт|на)", "оплата / платная группа"),
+    (r"курс\w*\s+(?:по\s+)?трейд|обучени|наставни|ментор|вебинар|марафон|доверительн|управлени\w*\s+(?:капитал|деньг|средств"
+     r"|сч[её]т)|копи-?трейд|копир\w*\s+(?:мо|наш|сделк|трейд|позици)", "обучение / управление / копитрейдинг"),
+    (r"бирж|байбит|бинанс|битгет|битюникс|бингикс|кукоин|блофин", "биржа"),
+    (r"телеграм|телег[аиу]|\bтг\b|ютуб|инстаграм|\bинст[аеуы]|тикток|ватсап|вотсап|дискорд|твиттер|канал|групп|\bчат"
+     r"|сообществ|участник|подписчик", "соцсеть / группа"),
+]
+_LAT2CYR = str.maketrans("aeopcyxkmtbh", "аеорсухкмтвн")
+
+
+def _ru_reason(raw_text: str) -> Optional[str]:
+    """Реклама по-русски: причина или None. Текст без русских букв — None сразу."""
+    text = unicodedata.normalize("NFKC", html.unescape(raw_text or ""))
+    text = _ZERO_WIDTH.sub("", text).lower().replace("ё", "е")
+    if not re.search(r"[а-я]", text):
+        return None
+    text = re.sub(r"\w+", lambda m: m.group(0).translate(_LAT2CYR) if re.search(r"[а-я]", m.group(0)) else m.group(0),
+                  text)
+    # шапка старого зеркала X («🚀 Новый твит от crypto_zipsy») — служебная строка, не реклама
+    text = re.sub(r"новый\s+твит\s+от\s+\S+", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    for pattern, why in RU_REGEX:
+        m = re.search(pattern, text)
+        if m:
+            return f"по-русски: {why} «{m.group(0).strip()}»"
+    return None
+
+
 # биржи, которых нет в стоп-листе Arki (не тикеры: ASTER, APEX, DRIFT сюда не попадают)
 MORE_EXCHANGES = ["zoomex", "margex", "primexbt", "btcc", "coinw", "ourbit", "deepcoin", "bydfi",
                   "fameex", "bitvenus", "ascendex", "probit"]
@@ -258,6 +308,8 @@ _LEET = str.maketrans("013457@$", "oieastas")
 def normalize_text(raw_text: str) -> str:
     """Текст для проверки (не для отправки): без маскировки, строчными, пробелы схлопнуты."""
     text = unicodedata.normalize("NFKC", html.unescape(raw_text or ""))
+    # «Join for 🆓» (Zipsy, X 29.11): эмодзи-слова читаем словами
+    text = text.replace("🆓", " free ").replace("🆕", " new ")
     text = _ZERO_WIDTH.sub("", text).lower().translate(_LOOKALIKE)
     text = re.sub(r"\bhxxp", "http", _FAKE_DOT.sub(".", text))
     # «j o i n», «t.e.l.e.g.r.a.m», «j-o-i-n» — буквы через пробел, точку или дефис склеиваем
@@ -326,6 +378,9 @@ def text_block_reason(raw_text: str) -> Optional[str]:
     brand = _exchange_in_text(text)
     if brand:
         return f"биржа «{brand}»"
+    ru = _ru_reason(raw_text)
+    if ru:
+        return ru
 
     if re.search(r"t\.me/\S+", text):
         return "ссылка t.me"
@@ -377,7 +432,8 @@ def _is_call(line: str) -> bool:
     """Строка — призыв к подписчикам (лайки, follow, оплата… — CALL_REGEX, NOISE_PHRASES, FUTURE_REGEX)."""
     low = normalize_text(line)
     return (any(p in low for p in NOISE_PHRASES)
-            or any(re.search(p, low) for p, _ in CALL_REGEX + FUTURE_REGEX + META_REGEX + AHEAD_REGEX))
+            or any(re.search(p, low) for p, _ in CALL_REGEX + FUTURE_REGEX + META_REGEX + AHEAD_REGEX)
+            or _ru_reason(line) is not None)
 
 
 def cut_ad_tail(raw_text: str) -> Optional[str]:
