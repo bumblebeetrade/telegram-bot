@@ -149,6 +149,15 @@ CALL_REGEX = [
     (r"\b(?:my|our)\s+(?:profile|bio)\b|\bprofile\s+link\b|\b(?:check|visit|open|see|tap|click)\s+(?:on\s+)?(?:the\s+)?"
      r"(?:profile|bio)\b|\blinks?\b.{0,20}\b(?:in|on|at)\s+(?:the\s+)?(?:profile|bio|description)\b", "ссылка в профиле"),
     (r"\bdownload\b.{0,20}\bapp\b|\bnon[\s-]?kyc\b|\bno[\s-]?kyc\b", "реклама приложения / биржи"),
+    # 15.12.2026 Zipsy (200-800, конец челленджа): «Give some reviews on X»; в истории его канала — «Give some review
+    # on X», «share your pnl & review on X», «Share reviews feedback on X», «show some love on X», «keep supporting
+    # on X». Голого «on X» нет: «I think some error in X», «Late on X» — обычная речь
+    (r"\b(?:give|drop|leave|write|post|share|send|need|want|put|do)\b(?:\s+\w+){0,2}\s+(?:reviews?|feedbacks?|testimonials?"
+     r"|vouch(?:es)?)\b|\b(?:reviews?|feedbacks?|vouch(?:es)?)\s+(?:on|in|at|under|below|please|pls|plz)\b"
+     r"|\bvouch(?:es|ed)?\s+for\s+(?:me|us)\b", "просьба отзывов"),
+    (r"\b(?:show|give|send|drop|need)\s+(?:some\s+|your\s+|me\s+|us\s+|more\s+)?(?:love|support)\b|\bkeep\s+support(?:ing)?\b"
+     r"|\b(?:support|supporting|love)\s+(?:me\s+|us\s+)?(?:here\s+(?:or\s+|and\s+))?(?:on|in|at)\s+(?:x|twitter|tg|telegram)\b",
+     "просьба поддержки"),
 ]
 SALES_REGEX = [
     (r"\bfees?\b", "плата (fee)"),
@@ -196,16 +205,25 @@ FUTURE_REGEX = [
 # to join another challenge?», «Should I start onboard people for next Challenges?», «❤️ Over 100
 # Reactions») — подписчикам наших каналов это не нужно ни в каком виде.
 META_REGEX = [
+    # 15.12.2026: «Whoever was in my 200-2000 group» — между «my» и «group» бывает размер челленджа («200-2000»,
+    # «100$ to 1k», «4x»)
     (r"\b(?:this|the|our|my|current|running|paid|free|private|new|next|old|main|whole)\s+"
+     r"(?:\d+(?:[.,]\d+)?\s*k?\s*\$?\s*(?:[-–—]+\s*>?|→|to)\s*\$?\s*\d+(?:[.,]\d+)?\s*k?\s*\$?\s+|\d+\s*x\s+)?"
      r"(?:running\s+|paid\s+|private\s+|free\s+|vip\s+)?(?:groups?|channels?|community|communities|chats?|servers?)\b",
      "речь о группе / канале"),
+    (r"\bwho(?:ever)?\s+(?:all\s+)?(?:was|were|is|are)\s+(?:in|part\s+of)\s+(?:my|our|the|this)\b", "речь о группе / канале"),
     (r"\b(?:groups?|channels?|community)\s+(?:will|is|was|has|gets?|getting|closing|closed|ends?)\b",
      "речь о группе / канале"),
     (r"\b(?:next|another|new|upcoming|future)\s+(?:\d+\s*x\s+|\d+\s*\$?\s*-\s*\d+\s*\$?\s+)?challenges?\b",
      "набор в следующий челлендж"),
     (r"\bonboard", "набор людей"),
-    (r"\b(?:who|anyone|how\s+many\s+of\s+you)\b.{0,25}\b(?:wants?|wanna|interested|ready)\s+(?:to\s+)?join",
-     "набор людей"),
+    (r"\b(?:who|whoever|anyone|anybody|everyone|those|people|how\s+many\s+of\s+you)\b.{0,25}\b(?:wants?|wanna|interested"
+     r"|ready)\s+(?:to\s+)?join", "набор людей"),
+    # «Still you all can join» (Zipsy) — вступить в группу. «You can join this trade», «can join at CMP», «waiting for
+    # BTC to join the rally» — про сделку и рынок, не режем
+    (r"\b(?:can|could|may|should|wanna|want\s+to|wants\s+to)\s+join\b(?!\s+(?:(?:in\s+)?(?:this|the|that|my|our)\s+)?"
+     r"(?:trades?|longs?|shorts?|positions?|entry|entries|rally|move|pump|dump|run|party|trend|now\s+at|at|@|\$))"
+     r"|\bjoin\s+(?:fast|today|asap|soon|before)\b", "набор людей"),
     (r"\breactions?\b|\b\d+\s*\+?\s*(?:hearts?|comments?|retweets?|rts?)\b", "просьба реакций"),
     # Zipsy 05–06.12: «I am deleting this challenge last 24hrs to join 200 - 800$ challenge for free»,
     # «I will add you without fee», «Just completed paid challenge», «…for getting paid members»
@@ -241,6 +259,10 @@ AHEAD_REGEX = [
      r"|\bwatch\s+(?:my|the\s+full|full)\s+(?:video|stream)\b", "стрим / видео"),
     (r"\b(?:hit\s+me\s+up|ping\s+me|dms?\s+(?:are\s+)?open|inbox\s+open|contact\s+(?:on|at|via)|message\s+(?:on|at)\s+"
      r"(?:tg|telegram|whatsapp|insta\w*))\b", "личка"),
+    # 15.12.2026 наперёд: «Write me on X», «Reach me», «Add me», «Send me a message», «Message on X for details»
+    (r"\b(?:write|reach|add)\s+(?:to\s+)?(?:me|us)\b|\bsend\s+(?:me|us)\s+(?:a\s+|your\s+)?(?:dms?|messages?|msgs?|texts?"
+     r"|screenshots?|ss|proofs?)\b|\b(?:dm|message|msg|text|write|ping|contact|reach)\s+(?:me\s+|us\s+)?(?:on|in|at|via)\s+"
+     r"(?:x|twitter|tg|telegram|insta\w*|ig|discord|whatsapp)\b", "личка"),
     (r"\btestimonials?\b|\b(?:payment|members?|students?|clients?)\s+proofs?\b|\bproofs?\s+of\s+(?:payment|members?|students?"
      r"|clients?|profits?\s+of)\b|\b\d+\s*%\s*(?:win\s*rate|accuracy|success\s+rate)\b"
      r"|\b(?:members?|students?|clients?)\s*'?s?\s+(?:profits?|pnl|results?|gains?)\b", "реклама результатов"),
