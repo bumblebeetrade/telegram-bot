@@ -42,6 +42,7 @@ import asyncio
 import random
 import threading
 import time
+import httpx
 import requests
 import aiohttp
 from collections import OrderedDict, deque
@@ -50,6 +51,7 @@ from typing import Optional
 
 from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from telegram.constants import ParseMode
+from telegram.error import NetworkError
 from telegram.ext import (
     Application,
     MessageHandler,
@@ -59,6 +61,7 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
+from telegram.request import HTTPXRequest
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -323,6 +326,25 @@ def validate_env():
 def log(*args):
     if DEBUG:
         print(*args, flush=True)
+
+
+class SendRequest(HTTPXRequest):
+    """Отправка в Telegram с повтором, если соединение вообще не открылось (httpx.ConnectError): запрос точно
+    не ушёл, дубля быть не может. 27–28.12.2026 так потерялись фото в Heaven и «Closed» в Phoenix. Обрыв
+    посреди запроса и таймаут не повторяем — пост мог дойти."""
+    PAUSES = (1, 2, 4)
+
+    async def do_request(self, *args, **kwargs):
+        for pause in self.PAUSES:
+            try:
+                return await super().do_request(*args, **kwargs)
+            except NetworkError as e:
+                if not isinstance(e.__cause__, httpx.ConnectError):
+                    raise
+                log(f"🔁 Telegram: соединение не открылось — повтор через {pause} с")
+                await asyncio.sleep(pause)
+        return await super().do_request(*args, **kwargs)
+
 
 
 def is_admin(update: Update) -> bool:
@@ -967,7 +989,7 @@ async def cmd_checkchats(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # TG #2 — Heaven бот
     if TARGET_CHAT_ID_2 and BOT_TOKEN_2:
         try:
-            bot2 = Bot(token=BOT_TOKEN_2)
+            bot2 = Bot(token=BOT_TOKEN_2, request=SendRequest())
             chat = await bot2.get_chat(TARGET_CHAT_ID_2)
             title = chat.title or chat.first_name or "?"
             results.append(f"✅ TG #2 (Heaven): <code>{TARGET_CHAT_ID_2}</code> (thread {TARGET_MESSAGE_THREAD_ID_2}) — {html.escape(title)}")
@@ -1245,7 +1267,7 @@ async def _delete_everywhere(bundle: dict, bot: Bot) -> list[tuple]:
                 await bot.delete_message(chat_id=refs[0], message_id=refs[1])
                 ok = True
             elif kind == "bot2":
-                await Bot(token=BOT_TOKEN_2).delete_message(chat_id=refs[0], message_id=refs[1])
+                await Bot(token=BOT_TOKEN_2, request=SendRequest()).delete_message(chat_id=refs[0], message_id=refs[1])
                 ok = True
             elif kind == "user":
                 acc = next((a for a in user_accounts if a["name"] == refs[0]), None)
@@ -1567,7 +1589,7 @@ async def send_tg_text(context: ContextTypes.DEFAULT_TYPE, ru_text: str, en_text
         en_text, ver = _text(bundle, "en", en_text)
     if TARGET_CHAT_ID_2 and BOT_TOKEN_2 and en_text:
         try:
-            bot2 = Bot(token=BOT_TOKEN_2)
+            bot2 = Bot(token=BOT_TOKEN_2, request=SendRequest())
             kwargs = dict(chat_id=TARGET_CHAT_ID_2, text=en_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
                           **_tg_reply(bundle, "bot2", TARGET_CHAT_ID_2))
             if TARGET_MESSAGE_THREAD_ID_2:
@@ -1618,7 +1640,7 @@ async def send_tg_photo_heaven(en_caption: Optional[str], img_bytes: Optional[by
         return
     en_caption, ver = _text(bundle, "en", en_caption or "")
     try:
-        bot2 = Bot(token=BOT_TOKEN_2)
+        bot2 = Bot(token=BOT_TOKEN_2, request=SendRequest())
         kwargs = dict(chat_id=TARGET_CHAT_ID_2, photo=img_bytes, **_tg_reply(bundle, "bot2", TARGET_CHAT_ID_2))
         if en_caption:
             kwargs["caption"] = en_caption
@@ -2180,7 +2202,7 @@ async def _edit_item(bundle: dict, item: dict) -> str:
     kind, refs = item["kind"], item["refs"]
     try:
         if kind in ("bot1", "bot2"):
-            bot = APP_BOT if kind == "bot1" else Bot(token=BOT_TOKEN_2)
+            bot = APP_BOT if kind == "bot1" else Bot(token=BOT_TOKEN_2, request=SendRequest())
             if item["media"]:
                 await bot.edit_message_caption(chat_id=refs[0], message_id=refs[1], caption=text[:1024] or None)
             elif text:
@@ -2386,6 +2408,7 @@ def main():
     app = (
         Application.builder()
         .token(BOT_TOKEN)
+        .request(SendRequest(connection_pool_size=256))   # 256 — как по умолчанию у Application
         .post_init(user_init)
         .post_shutdown(user_shutdown)
         .concurrent_updates(True)      # команды не ждут, пока пересылается пост
